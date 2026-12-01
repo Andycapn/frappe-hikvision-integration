@@ -224,6 +224,28 @@ def find_presence_fallback(employee, t_in, window_end):
 			return pt
 	return None
 
+def close_anomaly_for_attendance(attendance_name, out_time):
+	"""
+	When a real OUT punch later completes a session that was previously flagged,
+	close the linked anomaly so it stops blocking payroll. Only the anomaly is
+	touched; the Attendance row has already been corrected by the caller.
+	"""
+	ref = frappe.db.get_value("Attendance", attendance_name, "custom_anomaly_reference")
+	if not ref or not out_time:
+		return
+	row = frappe.db.get_value(
+		"Attendance Anomaly", ref, ["status", "orphan_in_time"], as_dict=True
+	)
+	if not row or row.status not in ("Pending Appeal", "Under HR Review"):
+		return
+	if get_datetime(out_time) <= get_datetime(row.orphan_in_time):
+		return
+	frappe.db.set_value("Attendance Anomaly", ref, {
+		"status": "Approved",
+		"hr_approved_out_time": out_time,
+		"employee_justification": "Auto-closed: OUT punch was recorded after this anomaly was raised",
+	}, update_modified=False)
+
 def create_or_update_attendance(employee, company, attendance_date, status, in_time, out_time, shift, is_anomaly=0):
 	"""Generate or update Attendance document and ensure Shift Assignment exists for reports."""
 	working_hours = 0.0
@@ -413,6 +435,12 @@ def process_axon_attendance(from_date=None, to_date=None, employee=None):
 
 	frappe.db.commit()
 	return f"Axon Engine processed {total_processed} attendance sessions successfully."
+
+def scheduled_axon_attendance():
+	"""Hourly job: only re-evaluate the last few days instead of all history."""
+	to_date = getdate()
+	from_date = add_days(to_date, -3)
+	return process_axon_attendance(from_date=str(from_date), to_date=str(to_date))
 
 @frappe.whitelist()
 def get_pending_anomalies_count(company=None, start_date=None, end_date=None):

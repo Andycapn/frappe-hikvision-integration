@@ -156,12 +156,13 @@ doc_events = {
 
 scheduler_events = {
 	"all": [
-		"hikvision_integration.api.check_expired_presence_checks"
+		"hikvision_integration.api.check_expired_presence_checks",
+		"hikvision_integration.api.update_device_status"
 	],
 	"hourly": [
 		"hikvision_integration.api.process_unprocessed_events",
 		"hikvision_integration.api.fill_missing_attendance_ids",
-		"hikvision_integration.axon_engine.process_axon_attendance"
+		"hikvision_integration.axon_engine.scheduled_axon_attendance"
 	]
 }
 

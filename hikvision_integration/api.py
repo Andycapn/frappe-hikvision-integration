@@ -40,8 +40,8 @@ def _verify_webhook_request():
 	allowed_ips = frappe.conf.get("hikvision_allowed_ips")
 
 	if not allowed_ips:
-		# Warn once per process restart — don't flood the log
-		if not getattr(frappe.local, "_hik_auth_warned", False):
+		# Warn at most once a day (the per-request flag logged on every webhook call)
+		if not frappe.cache.get_value("hik_auth_warned"):
 			frappe.log_error(
 				title=_("Hikvision Webhook: No IP Allowlist Configured"),
 				message=_(
@@ -49,7 +49,7 @@ def _verify_webhook_request():
 					"Set 'hikvision_allowed_ips' in site_config.json to restrict access."
 				)
 			)
-			frappe.local._hik_auth_warned = True
+			frappe.cache.set_value("hik_auth_warned", 1, expires_in_sec=86400)
 		return  # allow through but warned
 
 	remote_addr = frappe.request.environ.get("HTTP_X_FORWARDED_FOR") or \
@@ -355,10 +355,16 @@ def process_event(event, image_file=None, device_role=None):
 	employee = _resolve_employee(event)
 
 	if not employee:
-		frappe.log_error(
-			title=_("Hikvision: Employee Not Found"),
-			message=_("No employee matched device ID: {0}").format(event.employee_no)
-		)
+		# One log entry per device ID per day instead of one per punch
+		cache_key = f"hik_nf_{event.employee_no}"
+		if not frappe.cache.get_value(cache_key):
+			frappe.log_error(
+				title=_("Hikvision: Employee Not Found"),
+				message=_("No employee matched device ID: {0} (device name: {1})").format(
+					event.employee_no, event.employee_name or ""
+				)
+			)
+			frappe.cache.set_value(cache_key, 1, expires_in_sec=86400)
 		event.db_set("processed", -1)
 		return False
 
@@ -609,6 +615,48 @@ def process_unprocessed_events(batch_size=100):
 		title=_("Hikvision Background Processing Complete"),
 		message=_("Processed: {0} | Failed/Skipped: {1}").format(total_processed, total_failed)
 	)
+
+
+@frappe.whitelist()
+def enqueue_retry_failed_events(from_date=None):
+	"""
+	Re-queue failed events whose device ID now resolves to an employee
+	(e.g. after attendance_device_id was corrected). Only events from from_date
+	onwards are touched, so old periods are not silently re-attended.
+	"""
+	frappe.only_for(["System Manager", "HR Manager"])
+	filters = {"processed": -1, "employee_no": ["is", "set"]}
+	if from_date:
+		filters["event_time"] = [">=", from_date]
+
+	requeued = 0
+	for ev in frappe.get_all("Hikvision Event", filters=filters, fields=["name", "employee_no", "employee_name"], limit_page_length=20000):
+		doc = frappe.get_doc("Hikvision Event", ev.name)
+		if _resolve_employee(doc):
+			frappe.db.set_value("Hikvision Event", ev.name, "processed", 0, update_modified=False)
+			requeued += 1
+	frappe.db.commit()
+
+	if requeued:
+		frappe.enqueue("hikvision_integration.api.process_unprocessed_events", queue="long", timeout=3600)
+	return {"status": "enqueued", "requeued": requeued}
+
+
+def update_device_status():
+	"""Scheduler job: a device is only 'active' if it reported in the last 15 minutes."""
+	cutoff = frappe.utils.add_to_date(frappe.utils.now_datetime(), minutes=-15)
+	for d in frappe.get_all("Hikvision Device", fields=["name", "is_active", "last_heartbeat"]):
+		online = 1 if d.last_heartbeat and d.last_heartbeat >= cutoff else 0
+		if cint_safe(d.is_active) != online:
+			frappe.db.set_value("Hikvision Device", d.name, "is_active", online, update_modified=False)
+	frappe.db.commit()
+
+
+def cint_safe(v):
+	try:
+		return int(v or 0)
+	except Exception:
+		return 0
 
 
 # ---------------------------------------------------------------------------
