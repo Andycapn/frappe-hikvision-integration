@@ -292,6 +292,8 @@ def create_or_update_attendance(employee, company, attendance_date, status, in_t
 			"custom_is_anomaly": is_anomaly,
 			"docstatus": 1
 		})
+		if not is_anomaly and out_time:
+			close_anomaly_for_attendance(att_name, out_time)
 		return att_name
 	else:
 		att = frappe.get_doc({
@@ -399,6 +401,10 @@ def process_axon_attendance(from_date=None, to_date=None, employee=None):
 				)
 				total_processed += 1
 			elif sess["type"] == "ORPHAN":
+				# The shift may still be running: only treat an unmatched IN as an
+				# orphan once the 14-hour pairing window has closed.
+				if frappe.utils.now_datetime() < in_time + timedelta(hours=14):
+					continue
 				if locked_shift in EXEMPT_SHIFTS:
 					auto_out = in_time + timedelta(hours=8)
 					create_or_update_attendance(
