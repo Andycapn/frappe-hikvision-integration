@@ -11,15 +11,14 @@ app_license = "mit"
 # required_apps = []
 
 # Each item in the list will be shown as an app in the apps page
-# add_to_apps_screen = [
-# 	{
-# 		"name": "hikvision_integration",
-# 		"logo": "/assets/hikvision_integration/logo.png",
-# 		"title": "Hikvision Integration",
-# 		"route": "/hikvision_integration",
-# 		"has_permission": "hikvision_integration.api.permission.has_app_permission"
-# 	}
-# ]
+add_to_apps_screen = [
+	{
+		"name": "hikvision_integration",
+		"logo": "/assets/frappe/images/frappe-favicon.svg",
+		"title": "Hikvision Integration",
+		"route": "/desk/hikvision-integration"
+	}
+]
 
 # Includes in <head>
 # ------------------
@@ -43,8 +42,12 @@ app_license = "mit"
 # page_js = {"page" : "public/js/file.js"}
 
 # include js in doctype views
-# doctype_js = {"doctype" : "public/js/doctype.js"}
-# doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
+doctype_js = {
+	"Payroll Entry": "public/js/payroll_entry.js"
+}
+doctype_list_js = {
+	"Attendance Anomaly": "hikvision_integration/doctype/attendance_anomaly/attendance_anomaly_list.js"
+}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
 
@@ -58,6 +61,10 @@ app_license = "mit"
 
 # application home page (will override Website Settings)
 # home_page = "login"
+
+on_session_creation = [
+	"hikvision_integration.axon_engine.fix_number_card_filters"
+]
 
 # website user home page (by Role)
 # role_home_page = {
@@ -138,34 +145,32 @@ app_license = "mit"
 # ---------------
 # Hook on document methods and events
 
-# doc_events = {
-# 	"*": {
-# 		"on_update": "method",
-# 		"on_cancel": "method",
-# 		"on_trash": "method"
-# 	}
-# }
+doc_events = {
+	"Employee": {
+		"before_insert": "hikvision_integration.api.auto_generate_attendance_id"
+	}
+}
 
 # Scheduled Tasks
 # ---------------
 
-# scheduler_events = {
-# 	"all": [
-# 		"hikvision_integration.tasks.all"
-# 	],
-# 	"daily": [
-# 		"hikvision_integration.tasks.daily"
-# 	],
-# 	"hourly": [
-# 		"hikvision_integration.tasks.hourly"
-# 	],
-# 	"weekly": [
-# 		"hikvision_integration.tasks.weekly"
-# 	],
-# 	"monthly": [
-# 		"hikvision_integration.tasks.monthly"
-# 	],
-# }
+scheduler_events = {
+	"all": [
+		"hikvision_integration.api.check_expired_presence_checks",
+		"hikvision_integration.api.update_device_status"
+	],
+	"hourly": [
+		"hikvision_integration.api.process_unprocessed_events",
+		"hikvision_integration.api.fill_missing_attendance_ids",
+		"hikvision_integration.axon_engine.scheduled_axon_attendance"
+	]
+}
+
+fixtures = [
+	{"dt": "Workspace",       "filters": [["name", "=", "Hikvision Integration"]]},
+	{"dt": "Number Card",     "filters": [["name", "in", ["Hikvision Events Today", "Hikvision Pending Events", "Hikvision Failed Events", "Hikvision Devices Online"]]]},
+	{"dt": "Dashboard Chart", "filters": [["name", "in", ["Hikvision Events Over Time", "Hikvision Events by Device"]]]}
+]
 
 # Testing
 # -------
