@@ -14,6 +14,14 @@ from frappe.utils import (
 )
 from datetime import datetime, timedelta
 
+from hikvision_integration.permissions import only_hr, only_hr_or_payroll_reader
+
+# Used when a sync is requested without a date range.
+DEFAULT_SYNC_DAYS = 3
+
+AUTO_CLOSE_PREFIX = "Auto-closed"
+HR_DECISION_NOTES = ("Approved as Remote Duty", "Confirmed Unexcused Absence")
+
 DEPARTMENT_SHIFT_MATRIX = {
 	"Security": ["Security Day Shift", "Security Night Shift"],
 	"Gardeners": ["Standard Day Shift"],
@@ -56,6 +64,13 @@ def setup_custom_fields():
 	}
 	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 	create_custom_fields(custom_fields)
+
+def ensure_custom_fields():
+	"""Create the Attendance fields only when missing, so a sync run by HR never edits them."""
+	for fieldname in ("custom_is_anomaly", "custom_anomaly_reference"):
+		if not frappe.db.exists("Custom Field", {"dt": "Attendance", "fieldname": fieldname}):
+			setup_custom_fields()
+			return
 
 def get_candidate_shifts(department):
 	"""Phase 2: Return authorized candidate shifts for department."""
@@ -246,8 +261,62 @@ def close_anomaly_for_attendance(attendance_name, out_time):
 		"employee_justification": "Auto-closed: OUT punch was recorded after this anomaly was raised",
 	}, update_modified=False)
 
+def has_hr_decision(employee, attendance_date):
+	"""True when a person has already approved or rejected an exception for this day."""
+	rows = frappe.get_all("Attendance Anomaly",
+		filters={
+			"employee": employee,
+			"attendance_date": attendance_date,
+			"status": ["in", ["Approved", "Rejected"]],
+		},
+		fields=["employee_justification", "modified_by"],
+	)
+	for row in rows:
+		note = row.employee_justification or ""
+		if note.startswith(AUTO_CLOSE_PREFIX):
+			continue
+		if note in HR_DECISION_NOTES or row.modified_by != "Administrator":
+			return True
+	return False
+
+def get_protection_reason(employee, attendance_date, records):
+	"""
+	Why the engine must leave this employee's day alone, or None if it may write.
+	The engine only rewrites submitted records that carry punch times; anything
+	entered, corrected or cancelled by a person, or tied to leave, is left as is.
+	"""
+	if records:
+		live = [r for r in records if r.docstatus != 2]
+		if not live:
+			return "cancelled"
+		for r in live:
+			if r.docstatus == 0:
+				return "draft"
+			if r.leave_application or r.status == "On Leave":
+				return "leave"
+			if r.attendance_request or r.status == "Work From Home":
+				return "attendance request"
+			if r.amended_from:
+				return "amended"
+			if not r.in_time:
+				return "manual entry"
+	if has_hr_decision(employee, attendance_date):
+		return "HR decision"
+	return None
+
 def create_or_update_attendance(employee, company, attendance_date, status, in_time, out_time, shift, is_anomaly=0):
-	"""Generate or update Attendance document and ensure Shift Assignment exists for reports."""
+	"""
+	Generate or update Attendance document and ensure Shift Assignment exists for reports.
+	Returns None, without changing anything, when the day is protected.
+	"""
+	records = frappe.get_all("Attendance",
+		filters={"employee": employee, "attendance_date": attendance_date},
+		fields=["name", "docstatus", "status", "in_time", "leave_application", "attendance_request", "amended_from"],
+		order_by="creation desc",
+	)
+	if get_protection_reason(employee, attendance_date, records):
+		return None
+
 	working_hours = 0.0
 	late_entry = 0
 	early_exit = 0
@@ -276,8 +345,8 @@ def create_or_update_attendance(employee, company, attendance_date, status, in_t
 	if shift:
 		ensure_shift_assignment(employee, company, attendance_date, shift)
 
-	existing = frappe.get_all("Attendance", filters={"employee": employee, "attendance_date": attendance_date}, fields=["name", "docstatus"])
-	
+	existing = [r for r in records if r.docstatus == 1]
+
 	if existing:
 		att_name = existing[0]["name"]
 		
@@ -290,7 +359,6 @@ def create_or_update_attendance(employee, company, attendance_date, status, in_t
 			"late_entry": late_entry,
 			"early_exit": early_exit,
 			"custom_is_anomaly": is_anomaly,
-			"docstatus": 1
 		})
 		if not is_anomaly and out_time:
 			close_anomaly_for_attendance(att_name, out_time)
@@ -363,10 +431,20 @@ def create_attendance_anomaly(employee, attendance_date, matched_shift, orphan_i
 
 @frappe.whitelist()
 def process_axon_attendance(from_date=None, to_date=None, employee=None):
+	"""Run the engine on request. Limited to HR."""
+	only_hr()
+	return run_axon_attendance(from_date=from_date, to_date=to_date, employee=employee)
+
+def run_axon_attendance(from_date=None, to_date=None, employee=None):
 	"""
 	Main Entry Point for Axon Dynamic Attendance Engine.
+	Not whitelisted: used by the scheduler and by process_axon_attendance.
 	"""
-	setup_custom_fields()
+	ensure_custom_fields()
+
+	# Never reprocess all history by accident.
+	to_date = str(getdate(to_date))
+	from_date = str(getdate(from_date) if from_date else add_days(to_date, -DEFAULT_SYNC_DAYS))
 
 	emp_filters = {"status": "Active"}
 	if employee:
@@ -375,6 +453,7 @@ def process_axon_attendance(from_date=None, to_date=None, employee=None):
 	employees = frappe.get_all("Employee", filters=emp_filters, fields=["name", "employee_name", "department", "company"])
 	
 	total_processed = 0
+	total_protected = 0
 
 	for emp in employees:
 		dept = emp["department"]
@@ -389,7 +468,7 @@ def process_axon_attendance(from_date=None, to_date=None, employee=None):
 			locked_shift = lock_best_shift(in_time, out_time, candidate_shifts)
 
 			if sess["type"] == "COMPLETE":
-				create_or_update_attendance(
+				att_name = create_or_update_attendance(
 					employee=emp["name"],
 					company=emp["company"],
 					attendance_date=att_date,
@@ -399,7 +478,10 @@ def process_axon_attendance(from_date=None, to_date=None, employee=None):
 					shift=locked_shift,
 					is_anomaly=0
 				)
-				total_processed += 1
+				if att_name:
+					total_processed += 1
+				else:
+					total_protected += 1
 			elif sess["type"] == "ORPHAN":
 				# The shift may still be running: only treat an unmatched IN as an
 				# orphan once the 14-hour pairing window has closed.
@@ -407,7 +489,7 @@ def process_axon_attendance(from_date=None, to_date=None, employee=None):
 					continue
 				if locked_shift in EXEMPT_SHIFTS:
 					auto_out = in_time + timedelta(hours=8)
-					create_or_update_attendance(
+					att_name = create_or_update_attendance(
 						employee=emp["name"],
 						company=emp["company"],
 						attendance_date=att_date,
@@ -417,7 +499,10 @@ def process_axon_attendance(from_date=None, to_date=None, employee=None):
 						shift=locked_shift,
 						is_anomaly=0
 					)
-					total_processed += 1
+					if att_name:
+						total_processed += 1
+					else:
+						total_protected += 1
 				else:
 					att_name = create_or_update_attendance(
 						employee=emp["name"],
@@ -429,6 +514,9 @@ def process_axon_attendance(from_date=None, to_date=None, employee=None):
 						shift=locked_shift,
 						is_anomaly=1
 					)
+					if not att_name:
+						total_protected += 1
+						continue
 
 					create_attendance_anomaly(
 						employee=emp["name"],
@@ -440,17 +528,19 @@ def process_axon_attendance(from_date=None, to_date=None, employee=None):
 					total_processed += 1
 
 	frappe.db.commit()
-	return f"Axon Engine processed {total_processed} attendance sessions successfully."
+	return (
+		f"Axon Engine processed {total_processed} attendance sessions from {from_date} to {to_date}. "
+		f"{total_protected} left unchanged (leave, manual entries or HR decisions)."
+	)
 
 def scheduled_axon_attendance():
 	"""Hourly job: only re-evaluate the last few days instead of all history."""
-	to_date = getdate()
-	from_date = add_days(to_date, -3)
-	return process_axon_attendance(from_date=str(from_date), to_date=str(to_date))
+	return run_axon_attendance()
 
 @frappe.whitelist()
 def get_pending_anomalies_count(company=None, start_date=None, end_date=None):
 	"""Returns the count of pending anomalies for a given company and date range."""
+	only_hr_or_payroll_reader()
 	filters = {"status": "Pending Appeal"}
 	if start_date and end_date:
 		filters["attendance_date"] = ["between", [start_date, end_date]]
@@ -470,6 +560,7 @@ def get_pending_anomalies_count(company=None, start_date=None, end_date=None):
 @frappe.whitelist()
 def get_anomalies_for_review(company=None, start_date=None, end_date=None):
 	"""Returns list of pending anomalies with employee, department, date, in_time."""
+	only_hr()
 	filters = {"status": ["in", ["Pending Appeal", "Under HR Review"]]}
 	if start_date and end_date:
 		filters["attendance_date"] = ["between", [start_date, end_date]]
@@ -499,6 +590,9 @@ def resolve_anomaly_batch(anomaly_names, action, hr_approved_out_time=None):
 	Batch resolves anomalies:
 	action can be 'REMOTE_DUTY' (8h Present), 'UNEXCUSED_ABSENT' (Absent), or 'APPROVED'
 	"""
+	only_hr()
+	if action not in ("REMOTE_DUTY", "UNEXCUSED_ABSENT", "APPROVED"):
+		frappe.throw(_("Unknown action: {0}").format(action))
 	if isinstance(anomaly_names, str):
 		import json
 		anomaly_names = json.loads(anomaly_names)
@@ -536,7 +630,7 @@ def resolve_anomaly_batch(anomaly_names, action, hr_approved_out_time=None):
 @frappe.whitelist()
 def get_control_center_kpis(company=None, start_date=None, end_date=None):
 	"""Returns KPI summary stats for Attendance Control Center Dashboard."""
-	fix_number_card_filters()
+	only_hr()
 	pending_count = get_pending_anomalies_count(company, start_date, end_date)
 	
 	app_filters = {"status": "Approved"}
@@ -555,17 +649,3 @@ def get_control_center_kpis(company=None, start_date=None, end_date=None):
 		"approved_anomalies": approved_count,
 		"readiness_status": readiness_status
 	}
-
-@frappe.whitelist()
-def fix_number_card_filters(*args, **kwargs):
-	"""Fix KeyError: 'today' by updating invalid filters in Number Card DocType."""
-	try:
-		frappe.db.sql("""
-			UPDATE `tabNumber Card`
-			SET filters_json = '[["Hikvision Event","event_time","Timespan","today"]]'
-			WHERE name = 'Hikvision Events Today'
-		""")
-		frappe.db.commit()
-	except Exception:
-		pass
-

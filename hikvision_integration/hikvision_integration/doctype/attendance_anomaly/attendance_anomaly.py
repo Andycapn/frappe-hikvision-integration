@@ -26,6 +26,9 @@ class AttendanceAnomaly(Document):
 			return
 
 		att = frappe.get_doc("Attendance", self.attendance_reference)
+		if att.docstatus == 2 or att.leave_application or att.status == "On Leave":
+			frappe.msgprint(_("Attendance {0} is cancelled or covered by leave, so it was not changed.").format(att.name))
+			return
 		in_time = get_datetime(self.orphan_in_time)
 		out_time = get_datetime(self.hr_approved_out_time)
 

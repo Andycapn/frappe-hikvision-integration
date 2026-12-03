@@ -3,7 +3,7 @@
  "docstatus": 0,
  "doctype": "Page",
  "idx": 0,
- "modified": "2026-08-05 16:00:00.000000",
+ "modified": "2026-12-03 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Hikvision Integration",
  "name": "attendance-control-center",
@@ -14,7 +14,10 @@
    "role": "System Manager"
   },
   {
-   "role": "All"
+   "role": "HR Manager"
+  },
+  {
+   "role": "HR User"
   }
  ],
  "standard": "Yes",
