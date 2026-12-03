@@ -15,7 +15,7 @@ add_to_apps_screen = [
 	{
 		"name": "hikvision_integration",
 		"logo": "/assets/frappe/images/frappe-favicon.svg",
-		"title": "Hikvision Integration",
+		"title": "Biometric Attendance",
 		"route": "/desk/hikvision-integration"
 	}
 ]
@@ -89,7 +89,7 @@ doctype_list_js = {
 # ------------
 
 # before_install = "hikvision_integration.install.before_install"
-# after_install = "hikvision_integration.install.after_install"
+after_install = "hikvision_integration.install.after_install"
 
 # Uninstallation
 # ------------
@@ -141,6 +141,14 @@ doctype_list_js = {
 # ---------------
 # Hook on document methods and events
 
+permission_query_conditions = {
+	"Attendance Anomaly": "hikvision_integration.review.get_permission_query_conditions",
+}
+
+has_permission = {
+	"Attendance Anomaly": "hikvision_integration.review.has_permission",
+}
+
 doc_events = {
 	"Employee": {
 		"before_insert": "hikvision_integration.api.auto_generate_attendance_id"
@@ -164,7 +172,7 @@ scheduler_events = {
 
 fixtures = [
 	{"dt": "Workspace",       "filters": [["name", "=", "Hikvision Integration"]]},
-	{"dt": "Number Card",     "filters": [["name", "in", ["Hikvision Events Today", "Hikvision Pending Events", "Hikvision Failed Events", "Hikvision Devices Online"]]]},
+	{"dt": "Number Card",     "filters": [["name", "in", ["Hikvision Events Today", "Hikvision Pending Events", "Hikvision Failed Events", "Hikvision Devices Online", "Exceptions Awaiting Explanation", "Exceptions Awaiting HR", "Unmatched Punches This Week"]]]},
 	{"dt": "Dashboard Chart", "filters": [["name", "in", ["Hikvision Events Over Time", "Hikvision Events by Device"]]]}
 ]
 

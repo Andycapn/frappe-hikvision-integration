@@ -1,0 +1,41 @@
+{
+ "creation": "2026-12-03 13:00:00.000000",
+ "modified": "2026-12-03 13:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator",
+ "docstatus": 0,
+ "idx": 0,
+ "actions": [],
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "name": "Attendance Department Shift",
+ "module": "Hikvision Integration",
+ "field_order": [
+  "department_keyword",
+  "shift_type"
+ ],
+ "fields": [
+  {
+   "fieldname": "department_keyword",
+   "fieldtype": "Data",
+   "label": "Department Name Contains",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "shift_type",
+   "fieldtype": "Link",
+   "options": "Shift Type",
+   "label": "Shift Type",
+   "reqd": 1,
+   "in_list_view": 1
+  }
+ ],
+ "permissions": [],
+ "links": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "istable": 1,
+ "editable_grid": 1
+}

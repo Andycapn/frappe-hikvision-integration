@@ -1,0 +1,42 @@
+{
+ "creation": "2026-12-03 13:00:00.000000",
+ "modified": "2026-12-03 13:00:00.000000",
+ "modified_by": "Administrator",
+ "owner": "Administrator",
+ "docstatus": 0,
+ "idx": 0,
+ "actions": [],
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "name": "Attendance Department Reviewer",
+ "module": "Hikvision Integration",
+ "field_order": [
+  "department",
+  "user"
+ ],
+ "fields": [
+  {
+   "fieldname": "department",
+   "fieldtype": "Link",
+   "options": "Department",
+   "label": "Department",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "user",
+   "fieldtype": "Link",
+   "options": "User",
+   "label": "Department Head (User)",
+   "reqd": 1,
+   "in_list_view": 1
+  }
+ ],
+ "permissions": [],
+ "links": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "istable": 1,
+ "editable_grid": 1
+}

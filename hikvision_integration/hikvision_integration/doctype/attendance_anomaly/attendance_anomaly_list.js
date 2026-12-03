@@ -1,65 +1,47 @@
-frappe.listview_settings['Attendance Anomaly'] = {
-	add_fields: ["status", "employee", "employee_name", "attendance_date", "matched_shift", "orphan_in_time", "anomaly_reason"],
-	get_indicator: function(doc) {
-		if (doc.status === "Approved") {
-			return [__("Approved"), "green", "status,=,Approved"];
-		} else if (doc.status === "Rejected") {
-			return [__("Rejected"), "red", "status,=,Rejected"];
-		} else if (doc.status === "Under HR Review") {
-			return [__("Under HR Review"), "blue", "status,=,Under HR Review"];
-		} else {
-			return [__("Pending Appeal"), "orange", "status,=,Pending Appeal"];
-		}
+frappe.listview_settings["Attendance Anomaly"] = {
+	add_fields: ["status"],
+	get_indicator(doc) {
+		const colours = { "Pending Appeal": "orange", "Under HR Review": "blue", Approved: "green", Rejected: "red" };
+		return [__(doc.status), colours[doc.status] || "gray", "status,=," + doc.status];
 	},
-	onload: function(listview) {
-		listview.page.add_inner_button(__("🟢 Approve Selected as Remote Duty (8h)"), function() {
-			let selected = listview.get_checked_items();
-			if (selected.length === 0) {
-				frappe.msgprint(__("Please select at least one anomaly using the checkboxes."));
+	onload(listview) {
+		if (!["System Manager", "HR Manager", "HR User"].some((role) => frappe.user.has_role(role))) return;
+
+		const resolve = (action, question) => {
+			const names = listview.get_checked_items(true);
+			if (!names.length) {
+				frappe.msgprint(__("Tick at least one exception first."));
 				return;
 			}
-			let names = selected.map(item => item.name);
-			frappe.call({
-				method: "hikvision_integration.axon_engine.resolve_anomaly_batch",
-				args: { anomaly_names: names, action: "REMOTE_DUTY" },
-				freeze: true,
-				freeze_message: __("Approving selected anomalies as Remote Duty..."),
-				callback: function(r) {
-					frappe.show_alert({ message: __("Selected anomalies approved as Remote Duty."), indicator: "green" });
-					listview.refresh();
-				}
-			});
-		}, __("Actions"));
+			frappe.confirm(question.replace("{0}", names.length), () =>
+				frappe.call({
+					method: "hikvision_integration.axon_engine.resolve_anomaly_batch",
+					args: { anomaly_names: names, action },
+					freeze: true,
+					callback: (r) => {
+						frappe.msgprint(r.message.message);
+						listview.refresh();
+					},
+				})
+			);
+		};
 
-		listview.page.add_inner_button(__("🔴 Mark Selected as Unexcused Absent"), function() {
-			let selected = listview.get_checked_items();
-			if (selected.length === 0) {
-				frappe.msgprint(__("Please select at least one anomaly using the checkboxes."));
-				return;
-			}
-			let names = selected.map(item => item.name);
-			frappe.call({
-				method: "hikvision_integration.axon_engine.resolve_anomaly_batch",
-				args: { anomaly_names: names, action: "UNEXCUSED_ABSENT" },
-				freeze: true,
-				freeze_message: __("Marking selected anomalies as Unexcused Absent..."),
-				callback: function(r) {
-					frappe.show_alert({ message: __("Selected anomalies marked as Unexcused Absent."), indicator: "red" });
-					listview.refresh();
-				}
-			});
-		}, __("Actions"));
-
-		listview.page.add_inner_button(__("⚡ Run Axon Attendance Sync"), function() {
+		listview.page.add_actions_menu_item(__("Approve as Remote Duty (8h)"), () =>
+			resolve("REMOTE_DUTY", __("Approve {0} exceptions as 8 hours of remote duty?"))
+		);
+		listview.page.add_actions_menu_item(__("Confirm as Unexcused Absence"), () =>
+			resolve("UNEXCUSED_ABSENT", __("Mark {0} exceptions as unexcused absence?"))
+		);
+		listview.page.add_menu_item(__("Re-check Recent Attendance"), () =>
 			frappe.call({
 				method: "hikvision_integration.axon_engine.process_axon_attendance",
 				freeze: true,
-				freeze_message: __("Running Axon Attendance Engine..."),
-				callback: function(r) {
-					frappe.msgprint(r.message || __("Attendance sync completed."));
+				freeze_message: __("Re-checking attendance..."),
+				callback: (r) => {
+					frappe.msgprint(r.message);
 					listview.refresh();
-				}
-			});
-		});
-	}
+				},
+			})
+		);
+	},
 };

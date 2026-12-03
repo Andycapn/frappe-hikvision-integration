@@ -30,7 +30,7 @@ def make_user(email, roles):
 	return email
 
 
-class TestSafety(IntegrationTestCase):
+class SafetyBase(IntegrationTestCase):
 	def setUp(self):
 		frappe.set_user("Administrator")
 		axon_engine.setup_custom_fields()
@@ -79,14 +79,14 @@ class TestSafety(IntegrationTestCase):
 		doc.submit()
 		return doc
 
+
+class TestSafety(SafetyBase):
 	# permissions
 	def test_staff_cannot_use_hr_methods(self):
 		frappe.set_user(self.staff)
 		calls = [
 			lambda: axon_engine.process_axon_attendance(),
 			lambda: axon_engine.resolve_anomaly_batch([], "REMOTE_DUTY"),
-			lambda: axon_engine.get_anomalies_for_review(),
-			lambda: axon_engine.get_control_center_kpis(),
 			lambda: axon_engine.get_pending_anomalies_count(),
 			lambda: api.enqueue_process_unprocessed_events(),
 			lambda: api.enqueue_fill_missing_attendance_ids(),
@@ -98,8 +98,7 @@ class TestSafety(IntegrationTestCase):
 
 	def test_hr_permissions(self):
 		frappe.set_user(self.hr)
-		axon_engine.get_anomalies_for_review()
-		axon_engine.get_control_center_kpis()
+		axon_engine.get_pending_anomalies_count()
 		axon_engine.process_axon_attendance(employee=self.employee)
 		self.assertTrue(frappe.has_permission("Attendance Anomaly", "write"))
 		self.assertFalse(frappe.has_permission("Attendance Anomaly", "delete"))

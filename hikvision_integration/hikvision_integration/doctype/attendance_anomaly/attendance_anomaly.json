@@ -9,13 +9,16 @@
   "naming_series",
   "employee",
   "employee_name",
+  "department",
   "attendance_date",
   "matched_shift",
   "orphan_in_time",
   "anomaly_reason",
   "status",
+  "response_section",
   "employee_justification",
   "hr_approved_out_time",
+  "hr_note",
   "attendance_reference"
  ],
  "fields": [
@@ -25,7 +28,8 @@
    "fieldtype": "Select",
    "label": "Naming Series",
    "options": "ANOM-.YYYY.-.####",
-   "reqd": 1
+   "reqd": 1,
+   "permlevel": 1
   },
   {
    "fieldname": "employee",
@@ -33,7 +37,9 @@
    "in_list_view": 1,
    "label": "Employee",
    "options": "Employee",
-   "reqd": 1
+   "reqd": 1,
+   "in_standard_filter": 1,
+   "permlevel": 1
   },
   {
    "fetch_from": "employee.employee_name",
@@ -44,25 +50,40 @@
    "read_only": 1
   },
   {
+   "fieldname": "department",
+   "fieldtype": "Link",
+   "options": "Department",
+   "label": "Department",
+   "fetch_from": "employee.department",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "permlevel": 1
+  },
+  {
    "fieldname": "attendance_date",
    "fieldtype": "Date",
    "in_list_view": 1,
    "label": "Attendance Date",
-   "reqd": 1
+   "reqd": 1,
+   "in_standard_filter": 1,
+   "permlevel": 1
   },
   {
    "fieldname": "matched_shift",
    "fieldtype": "Link",
    "in_list_view": 1,
    "label": "Matched Shift",
-   "options": "Shift Type"
+   "options": "Shift Type",
+   "permlevel": 1
   },
   {
    "fieldname": "orphan_in_time",
    "fieldtype": "Datetime",
    "in_list_view": 1,
    "label": "Orphan IN Time",
-   "reqd": 1
+   "reqd": 1,
+   "permlevel": 1
   },
   {
    "default": "Missing OUT Punch",
@@ -70,7 +91,8 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Anomaly Reason",
-   "options": "Missing OUT Punch\nDeviation Score Too High"
+   "options": "Missing OUT Punch\nDeviation Score Too High",
+   "permlevel": 1
   },
   {
    "default": "Pending Appeal",
@@ -78,29 +100,46 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Status",
-   "options": "Pending Appeal\nUnder HR Review\nApproved\nRejected"
+   "options": "Pending Appeal\nUnder HR Review\nApproved\nRejected",
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "description": "Changed with the Actions button."
+  },
+  {
+   "fieldname": "response_section",
+   "fieldtype": "Section Break",
+   "label": "Explanation and Decision"
   },
   {
    "fieldname": "employee_justification",
    "fieldtype": "Small Text",
-   "label": "Employee Justification"
+   "label": "Department Explanation"
   },
   {
    "fieldname": "hr_approved_out_time",
    "fieldtype": "Datetime",
-   "label": "HR Approved OUT Time"
+   "label": "Approved OUT Time",
+   "permlevel": 1
+  },
+  {
+   "fieldname": "hr_note",
+   "fieldtype": "Small Text",
+   "label": "HR Note",
+   "description": "Required to send an exception back to the department.",
+   "permlevel": 1
   },
   {
    "fieldname": "attendance_reference",
    "fieldtype": "Link",
    "label": "Attendance Reference",
    "options": "Attendance",
-   "read_only": 1
+   "read_only": 1,
+   "permlevel": 1
   }
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-03 12:00:00.000000",
+ "modified": "2026-12-03 13:30:00.000000",
  "modified_by": "Administrator",
  "module": "Hikvision Integration",
  "name": "Attendance Anomaly",
@@ -140,9 +179,40 @@
    "report": 1,
    "role": "HR User",
    "write": 1
+  },
+  {
+   "role": "Attendance Reviewer",
+   "read": 1,
+   "write": 1,
+   "report": 1
+  },
+  {
+   "role": "System Manager",
+   "permlevel": 1,
+   "read": 1,
+   "write": 1
+  },
+  {
+   "role": "HR Manager",
+   "permlevel": 1,
+   "read": 1,
+   "write": 1
+  },
+  {
+   "role": "HR User",
+   "permlevel": 1,
+   "read": 1,
+   "write": 1
+  },
+  {
+   "role": "Attendance Reviewer",
+   "permlevel": 1,
+   "read": 1
   }
  ],
  "sort_field": "modified",
  "sort_order": "DESC",
- "states": []
+ "states": [],
+ "track_changes": 1,
+ "title_field": "employee_name"
 }
