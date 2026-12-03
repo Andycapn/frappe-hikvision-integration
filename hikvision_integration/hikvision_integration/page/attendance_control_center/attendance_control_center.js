@@ -27,7 +27,7 @@ frappe.pages['attendance-control-center'].on_page_load = function(wrapper) {
 		fieldname: 'from_date',
 		label: __('From Date'),
 		fieldtype: 'Date',
-		default: '2026-06-01',
+		default: frappe.datetime.add_months(frappe.datetime.month_start(), -1),
 		change: function() {
 			load_dashboard(page);
 		}
@@ -37,7 +37,7 @@ frappe.pages['attendance-control-center'].on_page_load = function(wrapper) {
 		fieldname: 'to_date',
 		label: __('To Date'),
 		fieldtype: 'Date',
-		default: '2026-08-31',
+		default: frappe.datetime.get_today(),
 		change: function() {
 			load_dashboard(page);
 		}
@@ -68,8 +68,8 @@ frappe.pages['attendance-control-center'].on_page_load = function(wrapper) {
 
 function load_dashboard(page) {
 	let company = page.company_field ? page.company_field.get_value() : 'CPL Limited';
-	let from_date = page.from_date_field ? page.from_date_field.get_value() : '2026-06-01';
-	let to_date = page.to_date_field ? page.to_date_field.get_value() : '2026-08-31';
+	let from_date = page.from_date_field ? page.from_date_field.get_value() : null;
+	let to_date = page.to_date_field ? page.to_date_field.get_value() : null;
 
 	let $body = $(page.body).empty();
 

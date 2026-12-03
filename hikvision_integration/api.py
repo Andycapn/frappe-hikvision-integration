@@ -3,6 +3,8 @@ import frappe
 from frappe import _
 import math
 
+from hikvision_integration.permissions import HR_ADMIN_ROLES
+
 # Monkeypatch strip_exif_data in Frappe to handle string contents gracefully
 # (avoids TypeErrors in environments where file contents are read as strings)
 import frappe.utils.image
@@ -570,7 +572,7 @@ def enqueue_process_unprocessed_events():
 	Manually trigger background processing of unprocessed events.
 	Call via: /api/method/hikvision_integration.api.enqueue_process_unprocessed_events
 	"""
-	frappe.only_for("System Manager")
+	frappe.only_for(HR_ADMIN_ROLES)
 	frappe.enqueue(
 		"hikvision_integration.api.process_unprocessed_events",
 		queue="long",
@@ -723,40 +725,10 @@ def check_geofence_status(latitude, longitude):
 
 def _get_employee_for_user(user):
 	"""
-	Safely resolve Employee record linked to the Frappe User.
-	In ERPNext HRMS, this is standard `user_id`.
-	For mock/dev testing environments where the field is missing,
-	we fallback to matching the employee ID or name.
+	The active Employee explicitly linked to this user. No guessing by name or
+	e-mail prefix: that could let someone check in as another person.
 	"""
-	meta = frappe.get_meta("Employee")
-	if meta.has_field("user_id"):
-		emp = frappe.db.get_value("Employee", {"user_id": user}, "name")
-		if emp:
-			return emp
-	if meta.has_field("user"):
-		emp = frappe.db.get_value("Employee", {"user": user}, "name")
-		if emp:
-			return emp
-	if meta.has_field("employee"):
-		emp = frappe.db.get_value("Employee", {"employee": user}, "name")
-		if emp:
-			return emp
-	if frappe.db.exists("Employee", user):
-		return user
-	emp_by_name = frappe.db.get_value("Employee", {"employee_name": user}, "name")
-	if emp_by_name:
-		return emp_by_name
-	short_user = user.split("@")[0]
-	if meta.has_field("employee"):
-		emp = frappe.db.get_value("Employee", {"employee": short_user}, "name")
-		if emp:
-			return emp
-	if frappe.db.exists("Employee", short_user):
-		return short_user
-	emp_by_short = frappe.db.get_value("Employee", {"employee_name": short_user}, "name")
-	if emp_by_short:
-		return emp_by_short
-	return None
+	return frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
 
 
 @frappe.whitelist()
@@ -766,6 +738,9 @@ def mobile_check_in(latitude, longitude, log_type="IN"):
 	"""
 	if frappe.session.user == "Guest":
 		frappe.throw(_("Please log in to check in."), frappe.PermissionError)
+
+	if log_type not in ("IN", "OUT"):
+		frappe.throw(_("Log type must be IN or OUT."))
 		
 	employee = _get_employee_for_user(frappe.session.user)
 		
@@ -952,7 +927,7 @@ def enqueue_fill_missing_attendance_ids():
 	"""
 	Manually enqueue the fill_missing_attendance_ids job.
 	"""
-	frappe.only_for("System Manager")
+	frappe.only_for(HR_ADMIN_ROLES)
 	frappe.enqueue(
 		"hikvision_integration.api.fill_missing_attendance_ids",
 		queue="long",
