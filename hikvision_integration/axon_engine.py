@@ -77,11 +77,21 @@ def get_candidate_shifts(department):
 	if not department:
 		return get_all_active_shifts()
 		
-	for dept_key, shift_list in DEPARTMENT_SHIFT_MATRIX.items():
+	for dept_key, shift_list in get_department_shift_matrix().items():
 		if dept_key.lower() in department.lower():
 			return shift_list
 			
 	return get_all_active_shifts()
+
+def get_department_shift_matrix():
+	"""The matrix from Biometric Attendance Settings, or the built-in one when empty."""
+	matrix = {}
+	for row in frappe.get_cached_doc("Biometric Attendance Settings").department_shifts:
+		matrix.setdefault(row.department_keyword.strip(), []).append(row.shift_type)
+	return matrix or DEPARTMENT_SHIFT_MATRIX
+
+def get_sync_days():
+	return cint(frappe.db.get_single_value("Biometric Attendance Settings", "sync_days")) or DEFAULT_SYNC_DAYS
 
 def get_all_active_shifts():
 	return ["Operations Morning Shift", "Operations Afternoon Shift", "Operations Night Shift", "Security Day Shift", "Security Night Shift", "Standard Day Shift"]
@@ -249,7 +259,7 @@ def close_anomaly_for_attendance(attendance_name, out_time):
 	if not ref or not out_time:
 		return
 	row = frappe.db.get_value(
-		"Attendance Anomaly", ref, ["status", "orphan_in_time"], as_dict=True
+		"Attendance Anomaly", ref, ["status", "orphan_in_time", "employee_justification"], as_dict=True
 	)
 	if not row or row.status not in ("Pending Appeal", "Under HR Review"):
 		return
@@ -258,7 +268,8 @@ def close_anomaly_for_attendance(attendance_name, out_time):
 	frappe.db.set_value("Attendance Anomaly", ref, {
 		"status": "Approved",
 		"hr_approved_out_time": out_time,
-		"employee_justification": "Auto-closed: OUT punch was recorded after this anomaly was raised",
+		"employee_justification": row.employee_justification or "Auto-closed: OUT punch was recorded after this anomaly was raised",
+		"hr_note": "Auto-closed: OUT punch was recorded after this anomaly was raised",
 	}, update_modified=False)
 
 def has_hr_decision(employee, attendance_date):
@@ -269,13 +280,13 @@ def has_hr_decision(employee, attendance_date):
 			"attendance_date": attendance_date,
 			"status": ["in", ["Approved", "Rejected"]],
 		},
-		fields=["employee_justification", "modified_by"],
+		fields=["employee_justification", "hr_note", "modified_by"],
 	)
 	for row in rows:
 		note = row.employee_justification or ""
-		if note.startswith(AUTO_CLOSE_PREFIX):
+		if note.startswith(AUTO_CLOSE_PREFIX) or (row.hr_note or "").startswith(AUTO_CLOSE_PREFIX):
 			continue
-		if note in HR_DECISION_NOTES or row.modified_by != "Administrator":
+		if note in HR_DECISION_NOTES or row.hr_note in HR_DECISION_NOTES or row.modified_by != "Administrator":
 			return True
 	return False
 
@@ -444,7 +455,7 @@ def run_axon_attendance(from_date=None, to_date=None, employee=None):
 
 	# Never reprocess all history by accident.
 	to_date = str(getdate(to_date))
-	from_date = str(getdate(from_date) if from_date else add_days(to_date, -DEFAULT_SYNC_DAYS))
+	from_date = str(getdate(from_date) if from_date else add_days(to_date, -get_sync_days()))
 
 	emp_filters = {"status": "Active"}
 	if employee:
@@ -539,9 +550,9 @@ def scheduled_axon_attendance():
 
 @frappe.whitelist()
 def get_pending_anomalies_count(company=None, start_date=None, end_date=None):
-	"""Returns the count of pending anomalies for a given company and date range."""
+	"""Returns the count of unresolved exceptions for a given company and date range."""
 	only_hr_or_payroll_reader()
-	filters = {"status": "Pending Appeal"}
+	filters = {"status": ["in", ["Pending Appeal", "Under HR Review"]]}
 	if start_date and end_date:
 		filters["attendance_date"] = ["between", [start_date, end_date]]
 		
@@ -558,33 +569,6 @@ def get_pending_anomalies_count(company=None, start_date=None, end_date=None):
 	return len(anomalies)
 
 @frappe.whitelist()
-def get_anomalies_for_review(company=None, start_date=None, end_date=None):
-	"""Returns list of pending anomalies with employee, department, date, in_time."""
-	only_hr()
-	filters = {"status": ["in", ["Pending Appeal", "Under HR Review"]]}
-	if start_date and end_date:
-		filters["attendance_date"] = ["between", [start_date, end_date]]
-
-	anomalies = frappe.get_all("Attendance Anomaly",
-		filters=filters,
-		fields=["name", "employee", "employee_name", "attendance_date", "matched_shift", "orphan_in_time", "anomaly_reason", "status"],
-		order_by="attendance_date desc"
-	)
-
-	result = []
-	for a in anomalies:
-		emp_info = frappe.db.get_value("Employee", a["employee"], ["department", "company", "image"], as_dict=True) or {}
-		if company and emp_info.get("company") != company:
-			continue
-
-		a["department"] = emp_info.get("department", "Operations")
-		a["company"] = emp_info.get("company", "")
-		a["image"] = emp_info.get("image", "")
-		result.append(a)
-
-	return result
-
-@frappe.whitelist()
 def resolve_anomaly_batch(anomaly_names, action, hr_approved_out_time=None):
 	"""
 	Batch resolves anomalies:
@@ -598,54 +582,33 @@ def resolve_anomaly_batch(anomaly_names, action, hr_approved_out_time=None):
 		anomaly_names = json.loads(anomaly_names)
 
 	updated = 0
+	skipped = 0
 	for name in anomaly_names:
 		if not frappe.db.exists("Attendance Anomaly", name):
 			continue
 
 		anom = frappe.get_doc("Attendance Anomaly", name)
-		
+		# Decided exceptions have to be reopened through the workflow first.
+		if anom.status not in ("Pending Appeal", "Under HR Review"):
+			skipped += 1
+			continue
+
 		if action == "REMOTE_DUTY":
-			in_t = get_datetime(anom.orphan_in_time)
-			auto_out = in_t + timedelta(hours=8)
-			anom.hr_approved_out_time = auto_out
+			anom.hr_approved_out_time = get_datetime(anom.orphan_in_time) + timedelta(hours=8)
 			anom.status = "Approved"
-			anom.employee_justification = "Approved as Remote Duty"
-			anom.save(ignore_permissions=True)
-			updated += 1
+			anom.hr_note = "Approved as Remote Duty"
 		elif action == "UNEXCUSED_ABSENT":
 			anom.status = "Rejected"
-			anom.employee_justification = "Confirmed Unexcused Absence"
-			anom.save(ignore_permissions=True)
-			updated += 1
-		elif action == "APPROVED":
+			anom.hr_note = "Confirmed Unexcused Absence"
+		else:
 			if hr_approved_out_time:
 				anom.hr_approved_out_time = hr_approved_out_time
 			anom.status = "Approved"
-			anom.save(ignore_permissions=True)
-			updated += 1
+		anom.save(ignore_permissions=True)
+		updated += 1
 
 	frappe.db.commit()
-	return {"updated": updated, "message": f"Successfully resolved {updated} anomalies."}
-
-@frappe.whitelist()
-def get_control_center_kpis(company=None, start_date=None, end_date=None):
-	"""Returns KPI summary stats for Attendance Control Center Dashboard."""
-	only_hr()
-	pending_count = get_pending_anomalies_count(company, start_date, end_date)
-	
-	app_filters = {"status": "Approved"}
-	if start_date and end_date:
-		app_filters["attendance_date"] = ["between", [start_date, end_date]]
-	approved_count = len(frappe.get_all("Attendance Anomaly", filters=app_filters, fields=["name"]))
-	
-	today_str = datetime.now().strftime("%Y-%m-%d")
-	today_swipes = len(frappe.get_all("Employee Checkin", filters={"time": [">=", f"{today_str} 00:00:00"]}, fields=["name"]))
-
-	readiness_status = "LOCKED" if pending_count > 0 else "READY"
-
-	return {
-		"today_swipes": today_swipes,
-		"pending_anomalies": pending_count,
-		"approved_anomalies": approved_count,
-		"readiness_status": readiness_status
-	}
+	message = _("Resolved {0} exceptions.").format(updated)
+	if skipped:
+		message += " " + _("{0} were already decided and left as they were.").format(skipped)
+	return {"updated": updated, "skipped": skipped, "message": message}

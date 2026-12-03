@@ -4,10 +4,14 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import get_datetime, time_diff_in_hours, get_time
+from frappe.utils import get_datetime, get_time, time_diff_in_hours
+
+from hikvision_integration.review import is_hr
 
 class AttendanceAnomaly(Document):
 	def validate(self):
+		self.set_department()
+		self.check_reviewer_edit()
 		if self.status == "Approved":
 			if not self.hr_approved_out_time:
 				frappe.throw(_("HR Approved OUT Time is mandatory when approving an Anomaly."))
@@ -17,9 +21,35 @@ class AttendanceAnomaly(Document):
 			if out_time <= in_time:
 				frappe.throw(_("HR Approved OUT Time ({0}) must be after Orphan IN Time ({1}).").format(out_time, in_time))
 
+	def set_department(self):
+		if self.employee and (self.is_new() or not self.department):
+			self.department = frappe.db.get_value("Employee", self.employee, "department")
+
+	def check_reviewer_edit(self):
+		"""A department head may only write while the exception is waiting for them."""
+		if self.flags.ignore_permissions or is_hr():
+			return
+		before = self.get_doc_before_save()
+		if not before or before.status != "Pending Appeal":
+			frappe.throw(_("This exception is with HR and can no longer be edited."), frappe.PermissionError)
+
 	def on_update(self):
 		if self.status == "Approved" and self.attendance_reference and self.hr_approved_out_time:
 			self.resolve_attendance_appeal()
+		elif self.status == "Rejected" and self.has_value_changed("status") and self.attendance_reference:
+			self.mark_absent()
+
+	def mark_absent(self):
+		att = frappe.db.get_value(
+			"Attendance", self.attendance_reference, ["docstatus", "status", "leave_application"], as_dict=True
+		)
+		if not att or att.docstatus != 1 or att.leave_application or att.status == "On Leave":
+			return
+		frappe.db.set_value("Attendance", self.attendance_reference, {
+			"status": "Absent",
+			"working_hours": 0,
+			"custom_is_anomaly": 0,
+		})
 
 	def resolve_attendance_appeal(self):
 		if not frappe.db.exists("Attendance", self.attendance_reference):
