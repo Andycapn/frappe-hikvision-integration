@@ -1,23 +1,29 @@
 # Copyright (c) 2026, Hikvision Integration and contributors
 # For license information, please see license.txt
 
+from datetime import timedelta
+
 import frappe
 from frappe import _
 from frappe.utils import (
+	add_days,
+	cint,
 	get_datetime,
 	getdate,
-	add_days,
 	time_diff_in_hours,
-	get_time,
-	cint,
-	flt
 )
-from datetime import datetime, timedelta
 
+from hikvision_integration import pairing
 from hikvision_integration.permissions import only_hr, only_hr_or_payroll_reader
 
 # Used when a sync is requested without a date range.
 DEFAULT_SYNC_DAYS = 3
+# Punches read before the range, to learn each person's usual hours and so the
+# first day is never cut off from the evening before it.
+HISTORY_DAYS = 30
+
+MISSING_OUT = "Missing OUT Punch"
+MISSING_IN = "Missing IN Punch"
 
 AUTO_CLOSE_PREFIX = "Auto-closed"
 HR_DECISION_NOTES = ("Approved as Remote Duty", "Confirmed Unexcused Absence")
@@ -74,14 +80,13 @@ def ensure_custom_fields():
 
 def get_candidate_shifts(department):
 	"""Phase 2: Return authorized candidate shifts for department."""
-	if not department:
-		return get_all_active_shifts()
-		
-	for dept_key, shift_list in get_department_shift_matrix().items():
-		if dept_key.lower() in department.lower():
-			return shift_list
-			
-	return get_all_active_shifts()
+	if department:
+		for dept_key, shift_list in get_department_shift_matrix().items():
+			if dept_key.lower() in department.lower():
+				return shift_list
+
+	# Unlisted departments are never put on a security shift.
+	return [s for s in get_all_active_shifts() if not s.startswith("Security")]
 
 def get_department_shift_matrix():
 	"""The matrix from Biometric Attendance Settings, or the built-in one when empty."""
@@ -96,139 +101,56 @@ def get_sync_days():
 def get_all_active_shifts():
 	return ["Operations Morning Shift", "Operations Afternoon Shift", "Operations Night Shift", "Security Day Shift", "Security Night Shift", "Standard Day Shift"]
 
-def time_to_float_hours(dt):
-	"""Convert datetime or string time to float hours from midnight."""
-	if isinstance(dt, datetime):
-		return dt.hour + (dt.minute / 60.0) + (dt.second / 3600.0)
-	elif isinstance(dt, str):
-		t_parts = list(map(int, dt.split(':')))
-		return t_parts[0] + (t_parts[1] / 60.0) + (t_parts[2] / 3600.0 if len(t_parts) > 2 else 0)
-	return 0.0
-
 def score_shift(in_time, out_time, shift_name):
 	"""
 	Phase 3: Weighted Deviation Scoring Algorithm
 	Score = 0.75 * |T_in - S_start| + 0.25 * |T_out - S_end|
+	With one punch missing, the other side decides alone.
 	"""
-	if not frappe.db.exists("Shift Type", shift_name):
+	times = frappe.db.get_value("Shift Type", shift_name, ["start_time", "end_time"], as_dict=True)
+	if not times:
 		return 999999.0
-		
-	shift = frappe.get_doc("Shift Type", shift_name)
-	
-	t_in_hrs = time_to_float_hours(in_time)
-	s_start_hrs = time_to_float_hours(shift.start_time)
-	
-	in_diff = abs(t_in_hrs - s_start_hrs)
-	if in_diff > 12: # Midnight wraparound
-		in_diff = 24 - in_diff
 
-	out_diff = 0.0
-	if out_time:
-		t_out_hrs = time_to_float_hours(out_time)
-		s_end_hrs = time_to_float_hours(shift.end_time)
-		out_diff = abs(t_out_hrs - s_end_hrs)
-		if out_diff > 12:
-			out_diff = 24 - out_diff
-			
-	score = (0.75 * in_diff) + (0.25 * out_diff)
-	return score
+	in_diff = pairing.clock_gap(in_time, times.start_time) if in_time else None
+	out_diff = pairing.clock_gap(out_time, times.end_time) if out_time else None
+	if in_diff is None:
+		return out_diff
+	if out_diff is None:
+		return in_diff
+	return (0.75 * in_diff) + (0.25 * out_diff)
 
 def lock_best_shift(in_time, out_time, candidate_shifts):
 	"""Find candidate shift with lowest deviation score."""
-	best_shift = None
-	lowest_score = 999999.0
+	return min(candidate_shifts, key=lambda name: score_shift(in_time, out_time, name))
 
-	for s_name in candidate_shifts:
-		sc = score_shift(in_time, out_time, s_name)
-		if sc < lowest_score:
-			lowest_score = sc
-			best_shift = s_name
-
-	return best_shift or candidate_shifts[0]
-
-def sessionize_checkins(employee, from_date=None, to_date=None):
+def sessionize_checkins(employee, from_date, to_date):
 	"""
-	Phase 1: Chronological Aggregation & 14-Hour Sliding Window Sessionizer
+	Phase 1: pair punches into sessions, keeping those that started in the range.
+	Punches outside the range are read too, so no shift is cut at either end.
 	"""
-	filters = {"employee": employee}
-	if from_date and to_date:
-		filters["time"] = ["between", [f"{from_date} 00:00:00", f"{to_date} 23:59:59"]]
-
 	checkins = frappe.get_all("Employee Checkin",
-		filters=filters,
+		filters={"employee": employee, "time": ["between", [
+			f"{add_days(from_date, -HISTORY_DAYS)} 00:00:00", f"{add_days(to_date, 1)} 23:59:59",
+		]]},
 		fields=["name", "time", "log_type"],
-		order_by="time asc"
+		order_by="time asc",
 	)
+	for row in checkins:
+		row["time"] = get_datetime(row["time"])
 
-	if not checkins:
-		return []
+	first, last = getdate(from_date), getdate(to_date)
+	return [s for s in pairing.build_sessions(checkins) if first <= s["date"] <= last]
 
-	sessions = []
-	i = 0
-	n = len(checkins)
-
-	while i < n:
-		anchor = checkins[i]
-		t_in = get_datetime(anchor["time"])
-		
-		# 14-hour sliding window boundary
-		window_end = t_in + timedelta(hours=14)
-		
-		t_out = None
-		out_log_name = None
-		j = i + 1
-		
-		while j < n:
-			curr = checkins[j]
-			curr_t = get_datetime(curr["time"])
-			
-			if curr_t > window_end:
-				break # Window expired
-				
-			# Skip duplicate IN punch within 2 hours of anchor
-			if curr["log_type"] == "IN" and (curr_t - t_in).total_seconds() < 7200:
-				j += 1
-				continue
-				
-			if curr["log_type"] == "OUT":
-				t_out = curr_t
-				out_log_name = curr["name"]
-				i = j # Advance pointer past this OUT punch
-				break
-				
-			j += 1
-
-		if not t_out:
-			# Check if employee has a presence terminal swipe as proof-of-life fallback
-			presence_t = find_presence_fallback(employee, t_in, window_end)
-			if presence_t:
-				t_out = presence_t
-				session_type = "PRESENCE_FALLBACK"
-			else:
-				session_type = "ORPHAN"
-		else:
-			session_type = "COMPLETE"
-
-		if t_out:
-			sessions.append({
-				"in_time": t_in,
-				"out_time": t_out,
-				"in_name": anchor["name"],
-				"out_name": out_log_name,
-				"type": session_type
-			})
-		else:
-			# Orphaned IN (No gate OUT punch and no presence swipe)
-			sessions.append({
-				"in_time": t_in,
-				"out_time": None,
-				"in_name": anchor["name"],
-				"out_name": None,
-				"type": "ORPHAN"
-			})
-		i += 1
-
-	return sessions
+def late_and_early(shift, in_time, out_time):
+	"""(late_entry, early_exit) against the shift, including shifts over midnight."""
+	if not shift or not in_time or not out_time or not frappe.db.exists("Shift Type", shift):
+		return 0, 0
+	doc = frappe.get_cached_doc("Shift Type", shift)
+	start = pairing.nearest_occurrence(in_time, doc.start_time)
+	end = pairing.nearest_occurrence(out_time, doc.end_time)
+	late = (in_time - start).total_seconds() > cint(doc.late_entry_grace_period) * 60
+	early = (end - out_time).total_seconds() > cint(doc.early_exit_grace_period) * 60
+	return cint(late), cint(early)
 
 def find_presence_fallback(employee, t_in, window_end):
 	"""Find latest presence swipe (processed = 2) for employee within 14h window."""
@@ -249,28 +171,33 @@ def find_presence_fallback(employee, t_in, window_end):
 			return pt
 	return None
 
-def close_anomaly_for_attendance(attendance_name, out_time):
+def close_anomaly_for_attendance(attendance_name, in_time, out_time):
 	"""
-	When a real OUT punch later completes a session that was previously flagged,
-	close the linked anomaly so it stops blocking payroll. Only the anomaly is
-	touched; the Attendance row has already been corrected by the caller.
+	When later punches complete a session that was previously flagged, close the
+	linked anomaly. Only the anomaly is touched; the caller corrects Attendance.
 	"""
 	ref = frappe.db.get_value("Attendance", attendance_name, "custom_anomaly_reference")
-	if not ref or not out_time:
+	if not ref or not in_time or not out_time:
 		return
 	row = frappe.db.get_value(
-		"Attendance Anomaly", ref, ["status", "orphan_in_time", "employee_justification"], as_dict=True
+		"Attendance Anomaly", ref,
+		["status", "anomaly_reason", "orphan_in_time", "employee_justification"], as_dict=True
 	)
 	if not row or row.status not in ("Pending Appeal", "Under HR Review"):
 		return
-	if get_datetime(out_time) <= get_datetime(row.orphan_in_time):
+	# The flagged punch has to be part of the session that replaces it.
+	if not get_datetime(in_time) <= get_datetime(row.orphan_in_time) <= get_datetime(out_time):
 		return
-	frappe.db.set_value("Attendance Anomaly", ref, {
+	note = f"{AUTO_CLOSE_PREFIX}: the missing punch was recorded after this anomaly was raised"
+	values = {
 		"status": "Approved",
 		"hr_approved_out_time": out_time,
-		"employee_justification": row.employee_justification or "Auto-closed: OUT punch was recorded after this anomaly was raised",
-		"hr_note": "Auto-closed: OUT punch was recorded after this anomaly was raised",
-	}, update_modified=False)
+		"employee_justification": row.employee_justification or note,
+		"hr_note": note,
+	}
+	if row.anomaly_reason == MISSING_IN:
+		values["hr_approved_in_time"] = in_time
+	frappe.db.set_value("Attendance Anomaly", ref, values, update_modified=False)
 
 def has_hr_decision(employee, attendance_date):
 	"""True when a person has already approved or rejected an exception for this day."""
@@ -309,7 +236,8 @@ def get_protection_reason(employee, attendance_date, records):
 				return "attendance request"
 			if r.amended_from:
 				return "amended"
-			if not r.in_time:
+			# An engine record flagged for a missing IN has no IN time yet.
+			if not r.in_time and not r.custom_is_anomaly:
 				return "manual entry"
 	if has_hr_decision(employee, attendance_date):
 		return "HR decision"
@@ -322,35 +250,19 @@ def create_or_update_attendance(employee, company, attendance_date, status, in_t
 	"""
 	records = frappe.get_all("Attendance",
 		filters={"employee": employee, "attendance_date": attendance_date},
-		fields=["name", "docstatus", "status", "in_time", "leave_application", "attendance_request", "amended_from"],
+		fields=["name", "docstatus", "status", "in_time", "out_time", "custom_is_anomaly",
+			"leave_application", "attendance_request", "amended_from"],
 		order_by="creation desc",
 	)
 	if get_protection_reason(employee, attendance_date, records):
 		return None
 
-	working_hours = 0.0
-	late_entry = 0
-	early_exit = 0
+	# A lone punch never downgrades a day already worked out from both punches.
+	if is_anomaly and any(r.docstatus == 1 and r.in_time and r.out_time and not r.custom_is_anomaly for r in records):
+		return None
 
-	if out_time:
-		working_hours = time_diff_in_hours(out_time, in_time)
-		
-		if shift and frappe.db.exists("Shift Type", shift):
-			sh_doc = frappe.get_doc("Shift Type", shift)
-			
-			# Late Entry Check
-			st_time = get_time(sh_doc.start_time)
-			shift_start_dt = in_time.replace(hour=st_time.hour, minute=st_time.minute, second=st_time.second)
-			late_grace = sh_doc.late_entry_grace_period or 0
-			if (in_time - shift_start_dt).total_seconds() > (late_grace * 60):
-				late_entry = 1
-
-			# Early Exit Check
-			et_time = get_time(sh_doc.end_time)
-			shift_end_dt = out_time.replace(hour=et_time.hour, minute=et_time.minute, second=et_time.second)
-			early_grace = sh_doc.early_exit_grace_period or 0
-			if (shift_end_dt - out_time).total_seconds() > (early_grace * 60):
-				early_exit = 1
+	working_hours = time_diff_in_hours(out_time, in_time) if in_time and out_time else 0.0
+	late_entry, early_exit = late_and_early(shift, in_time, out_time)
 
 	# Ensure single-day Shift Assignment exists so standard Shift Attendance Report INNER JOIN succeeds
 	if shift:
@@ -371,8 +283,8 @@ def create_or_update_attendance(employee, company, attendance_date, status, in_t
 			"early_exit": early_exit,
 			"custom_is_anomaly": is_anomaly,
 		})
-		if not is_anomaly and out_time:
-			close_anomaly_for_attendance(att_name, out_time)
+		if not is_anomaly:
+			close_anomaly_for_attendance(att_name, in_time, out_time)
 		return att_name
 	else:
 		att = frappe.get_doc({
@@ -395,47 +307,54 @@ def create_or_update_attendance(employee, company, attendance_date, status, in_t
 
 def ensure_shift_assignment(employee, company, attendance_date, shift_type):
 	"""Ensure single-day active Shift Assignment exists for report compatibility."""
-	exists = frappe.db.exists("Shift Assignment", {
-		"employee": employee,
-		"start_date": attendance_date,
-		"shift_type": shift_type,
-		"docstatus": 1
-	})
-	
-	if not exists:
-		try:
-			sa = frappe.get_doc({
-				"doctype": "Shift Assignment",
-				"employee": employee,
-				"company": company,
-				"shift_type": shift_type,
-				"start_date": attendance_date,
-				"end_date": attendance_date,
-				"status": "Active",
-				"docstatus": 1
-			})
-			sa.insert(ignore_permissions=True)
-		except Exception:
-			pass
+	day = {"employee": employee, "start_date": attendance_date, "end_date": attendance_date, "docstatus": 1}
+	if frappe.db.exists("Shift Assignment", {**day, "shift_type": shift_type}):
+		return
 
-def create_attendance_anomaly(employee, attendance_date, matched_shift, orphan_in_time, attendance_reference):
+	# Correct the one the engine made earlier rather than adding a second.
+	own = frappe.db.get_value("Shift Assignment", {**day, "owner": "Administrator"})
+	if own:
+		frappe.db.set_value("Shift Assignment", own, "shift_type", shift_type)
+		return
+
+	try:
+		sa = frappe.get_doc({
+			"doctype": "Shift Assignment",
+			"employee": employee,
+			"company": company,
+			"shift_type": shift_type,
+			"start_date": attendance_date,
+			"end_date": attendance_date,
+			"status": "Active",
+			"docstatus": 1
+		})
+		sa.insert(ignore_permissions=True)
+	except Exception:
+		pass
+
+def create_attendance_anomaly(employee, attendance_date, matched_shift, punch_time, reason, attendance_reference):
 	"""Create custom Attendance Anomaly record for HR appeal."""
-	existing = frappe.get_all("Attendance Anomaly", filters={"employee": employee, "attendance_date": attendance_date}, fields=["name"])
+	values = {"matched_shift": matched_shift, "orphan_in_time": punch_time, "anomaly_reason": reason}
+	existing = frappe.get_all("Attendance Anomaly",
+		filters={"employee": employee, "attendance_date": attendance_date},
+		fields=["name", "status", "employee_justification"])
 	if existing:
-		return existing[0]["name"]
+		row = existing[0]
+		# Keep an untouched exception in step with what the punches now show.
+		if row.status == "Pending Appeal" and not row.employee_justification:
+			frappe.db.set_value("Attendance Anomaly", row.name, values, update_modified=False)
+		return row.name
 
 	anomaly = frappe.get_doc({
 		"doctype": "Attendance Anomaly",
 		"employee": employee,
 		"attendance_date": attendance_date,
-		"matched_shift": matched_shift,
-		"orphan_in_time": orphan_in_time,
-		"anomaly_reason": "Missing OUT Punch",
 		"status": "Pending Appeal",
-		"attendance_reference": attendance_reference
+		"attendance_reference": attendance_reference,
+		**values,
 	})
 	anomaly.insert(ignore_permissions=True)
-	
+
 	# Link back to Attendance record
 	frappe.db.set_value("Attendance", attendance_reference, "custom_anomaly_reference", anomaly.name)
 	return anomaly.name
@@ -466,77 +385,58 @@ def run_axon_attendance(from_date=None, to_date=None, employee=None):
 	total_processed = 0
 	total_protected = 0
 
+	now = frappe.utils.now_datetime()
+
 	for emp in employees:
-		dept = emp["department"]
-		candidate_shifts = get_candidate_shifts(dept)
 		sessions = sessionize_checkins(emp["name"], from_date, to_date)
+		if not sessions:
+			continue
+		candidate_shifts = get_candidate_shifts(emp["department"])
 
 		for sess in sessions:
 			in_time = sess["in_time"]
 			out_time = sess["out_time"]
-			att_date = in_time.date()
+			att_date = sess["date"]
+			complete = sess["type"] == "COMPLETE"
+
+			# One-sided days wait until the other punch can no longer arrive.
+			if not complete and not pairing.ready_to_raise(sess, now):
+				continue
+			# A presence terminal swipe shows they were there: leave the day alone.
+			if sess["type"] == "MISSING_OUT" and find_presence_fallback(emp["name"], in_time, in_time + pairing.PAIR_WINDOW):
+				continue
 
 			locked_shift = lock_best_shift(in_time, out_time, candidate_shifts)
 
-			if sess["type"] == "COMPLETE":
-				att_name = create_or_update_attendance(
-					employee=emp["name"],
-					company=emp["company"],
-					attendance_date=att_date,
-					status="Present",
-					in_time=in_time,
-					out_time=out_time,
-					shift=locked_shift,
-					is_anomaly=0
-				)
-				if att_name:
-					total_processed += 1
-				else:
-					total_protected += 1
-			elif sess["type"] == "ORPHAN":
-				# The shift may still be running: only treat an unmatched IN as an
-				# orphan once the 14-hour pairing window has closed.
-				if frappe.utils.now_datetime() < in_time + timedelta(hours=14):
-					continue
-				if locked_shift in EXEMPT_SHIFTS:
-					auto_out = in_time + timedelta(hours=8)
-					att_name = create_or_update_attendance(
-						employee=emp["name"],
-						company=emp["company"],
-						attendance_date=att_date,
-						status="Present",
-						in_time=in_time,
-						out_time=auto_out,
-						shift=locked_shift,
-						is_anomaly=0
-					)
-					if att_name:
-						total_processed += 1
-					else:
-						total_protected += 1
-				else:
-					att_name = create_or_update_attendance(
-						employee=emp["name"],
-						company=emp["company"],
-						attendance_date=att_date,
-						status="Absent",
-						in_time=in_time,
-						out_time=None,
-						shift=locked_shift,
-						is_anomaly=1
-					)
-					if not att_name:
-						total_protected += 1
-						continue
+			if not complete and locked_shift in EXEMPT_SHIFTS:
+				in_time = in_time or out_time - timedelta(hours=8)
+				out_time = out_time or in_time + timedelta(hours=8)
+				complete = True
 
-					create_attendance_anomaly(
-						employee=emp["name"],
-						attendance_date=att_date,
-						matched_shift=locked_shift,
-						orphan_in_time=in_time,
-						attendance_reference=att_name
-					)
-					total_processed += 1
+			att_name = create_or_update_attendance(
+				employee=emp["name"],
+				company=emp["company"],
+				attendance_date=att_date,
+				status="Present" if complete else "Absent",
+				in_time=in_time,
+				out_time=out_time,
+				shift=locked_shift,
+				is_anomaly=0 if complete else 1
+			)
+			if not att_name:
+				total_protected += 1
+				continue
+
+			if not complete:
+				create_attendance_anomaly(
+					employee=emp["name"],
+					attendance_date=att_date,
+					matched_shift=locked_shift,
+					punch_time=in_time or out_time,
+					reason=MISSING_OUT if in_time else MISSING_IN,
+					attendance_reference=att_name
+				)
+			total_processed += 1
 
 	frappe.db.commit()
 	return (
@@ -593,15 +493,21 @@ def resolve_anomaly_batch(anomaly_names, action, hr_approved_out_time=None):
 			skipped += 1
 			continue
 
+		missing_in = anom.anomaly_reason == MISSING_IN
 		if action == "REMOTE_DUTY":
-			anom.hr_approved_out_time = get_datetime(anom.orphan_in_time) + timedelta(hours=8)
+			punch = get_datetime(anom.orphan_in_time)
+			if missing_in:
+				anom.hr_approved_in_time = punch - timedelta(hours=8)
+			else:
+				anom.hr_approved_out_time = punch + timedelta(hours=8)
 			anom.status = "Approved"
 			anom.hr_note = "Approved as Remote Duty"
 		elif action == "UNEXCUSED_ABSENT":
 			anom.status = "Rejected"
 			anom.hr_note = "Confirmed Unexcused Absence"
 		else:
-			if hr_approved_out_time:
+			# One OUT time cannot stand in for a missing IN.
+			if hr_approved_out_time and not missing_in:
 				anom.hr_approved_out_time = hr_approved_out_time
 			anom.status = "Approved"
 		anom.save(ignore_permissions=True)

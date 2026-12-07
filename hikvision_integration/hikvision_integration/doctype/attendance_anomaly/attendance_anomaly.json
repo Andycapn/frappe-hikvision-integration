@@ -17,6 +17,7 @@
   "status",
   "response_section",
   "employee_justification",
+  "hr_approved_in_time",
   "hr_approved_out_time",
   "hr_note",
   "attendance_reference"
@@ -81,7 +82,8 @@
    "fieldname": "orphan_in_time",
    "fieldtype": "Datetime",
    "in_list_view": 1,
-   "label": "Orphan IN Time",
+   "label": "Punch Time",
+   "description": "The one punch that was recorded.",
    "reqd": 1,
    "permlevel": 1
   },
@@ -91,7 +93,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Anomaly Reason",
-   "options": "Missing OUT Punch\nDeviation Score Too High",
+   "options": "Missing OUT Punch\nMissing IN Punch\nDeviation Score Too High",
    "permlevel": 1
   },
   {
@@ -116,9 +118,17 @@
    "label": "Department Explanation"
   },
   {
+   "fieldname": "hr_approved_in_time",
+   "fieldtype": "Datetime",
+   "label": "Approved IN Time",
+   "depends_on": "eval:doc.anomaly_reason=='Missing IN Punch'",
+   "permlevel": 1
+  },
+  {
    "fieldname": "hr_approved_out_time",
    "fieldtype": "Datetime",
    "label": "Approved OUT Time",
+   "depends_on": "eval:doc.anomaly_reason!='Missing IN Punch'",
    "permlevel": 1
   },
   {
@@ -139,7 +149,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-03 13:30:00.000000",
+ "modified": "2026-12-07 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Hikvision Integration",
  "name": "Attendance Anomaly",
