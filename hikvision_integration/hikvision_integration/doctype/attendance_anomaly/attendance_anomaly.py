@@ -4,22 +4,38 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
-from frappe.utils import get_datetime, get_time, time_diff_in_hours
+from frappe.utils import get_datetime, time_diff_in_hours
 
+from hikvision_integration.axon_engine import MISSING_IN, late_and_early
 from hikvision_integration.review import is_hr
+
 
 class AttendanceAnomaly(Document):
 	def validate(self):
 		self.set_department()
 		self.check_reviewer_edit()
 		if self.status == "Approved":
-			if not self.hr_approved_out_time:
-				frappe.throw(_("HR Approved OUT Time is mandatory when approving an Anomaly."))
-			
-			in_time = get_datetime(self.orphan_in_time)
-			out_time = get_datetime(self.hr_approved_out_time)
-			if out_time <= in_time:
-				frappe.throw(_("HR Approved OUT Time ({0}) must be after Orphan IN Time ({1}).").format(out_time, in_time))
+			if self.anomaly_reason == MISSING_IN:
+				self.check_approved_in_time()
+			else:
+				self.check_approved_out_time()
+
+	def check_approved_out_time(self):
+		if not self.hr_approved_out_time:
+			frappe.throw(_("HR Approved OUT Time is mandatory when approving an Anomaly."))
+		in_time = get_datetime(self.orphan_in_time)
+		out_time = get_datetime(self.hr_approved_out_time)
+		if out_time <= in_time:
+			frappe.throw(_("HR Approved OUT Time ({0}) must be after the IN punch ({1}).").format(out_time, in_time))
+
+	def check_approved_in_time(self):
+		"""The lone punch was the OUT, so HR supplies the IN."""
+		if not self.hr_approved_in_time:
+			frappe.throw(_("Approved IN Time is mandatory when the IN punch is missing."))
+		out_time = get_datetime(self.orphan_in_time)
+		if get_datetime(self.hr_approved_in_time) >= out_time:
+			frappe.throw(_("Approved IN Time ({0}) must be before the OUT punch ({1}).").format(self.hr_approved_in_time, out_time))
+		self.hr_approved_out_time = out_time
 
 	def set_department(self):
 		if self.employee and (self.is_new() or not self.department):
@@ -59,31 +75,13 @@ class AttendanceAnomaly(Document):
 		if att.docstatus == 2 or att.leave_application or att.status == "On Leave":
 			frappe.msgprint(_("Attendance {0} is cancelled or covered by leave, so it was not changed.").format(att.name))
 			return
-		in_time = get_datetime(self.orphan_in_time)
+		in_time = get_datetime(
+			self.hr_approved_in_time if self.anomaly_reason == MISSING_IN else self.orphan_in_time
+		)
 		out_time = get_datetime(self.hr_approved_out_time)
 
 		working_hours = time_diff_in_hours(out_time, in_time)
-
-		# Fetch matched shift configuration to evaluate late entry & early exit
-		late_entry = 0
-		early_exit = 0
-		
-		if self.matched_shift and frappe.db.exists("Shift Type", self.matched_shift):
-			shift = frappe.get_doc("Shift Type", self.matched_shift)
-			
-			# Check late entry
-			st_time = get_time(shift.start_time)
-			shift_start_dt = in_time.replace(hour=st_time.hour, minute=st_time.minute, second=st_time.second)
-			late_grace = shift.late_entry_grace_period or 0
-			if (in_time - shift_start_dt).total_seconds() > (late_grace * 60):
-				late_entry = 1
-
-			# Check early exit
-			et_time = get_time(shift.end_time)
-			shift_end_dt = out_time.replace(hour=et_time.hour, minute=et_time.minute, second=et_time.second)
-			early_grace = shift.early_exit_grace_period or 0
-			if (shift_end_dt - out_time).total_seconds() > (early_grace * 60):
-				early_exit = 1
+		late_entry, early_exit = late_and_early(self.matched_shift, in_time, out_time)
 
 		# Determine status
 		new_status = "Present"
@@ -94,6 +92,7 @@ class AttendanceAnomaly(Document):
 		if att.docstatus == 1:
 			frappe.db.set_value("Attendance", att.name, {
 				"status": new_status,
+				"in_time": in_time,
 				"out_time": out_time,
 				"working_hours": round(working_hours, 2),
 				"late_entry": late_entry,
@@ -102,6 +101,7 @@ class AttendanceAnomaly(Document):
 			})
 		else:
 			att.status = new_status
+			att.in_time = in_time
 			att.out_time = out_time
 			att.working_hours = round(working_hours, 2)
 			att.late_entry = late_entry
