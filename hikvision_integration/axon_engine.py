@@ -26,7 +26,9 @@ MISSING_OUT = "Missing OUT Punch"
 MISSING_IN = "Missing IN Punch"
 
 AUTO_CLOSE_PREFIX = "Auto-closed"
-HR_DECISION_NOTES = ("Approved as Remote Duty", "Confirmed Unexcused Absence")
+PRESENT_NOTE = "Marked present on Attendance Review"
+ABSENT_NOTE = "Confirmed Unexcused Absence"
+HR_DECISION_NOTES = ("Approved as Remote Duty", ABSENT_NOTE, PRESENT_NOTE)
 
 DEPARTMENT_SHIFT_MATRIX = {
 	"Security": ["Security Day Shift", "Security Night Shift"],
@@ -217,6 +219,11 @@ def has_hr_decision(employee, attendance_date):
 			return True
 	return False
 
+def is_dismissed(employee, attendance_date):
+	"""HR has said the one-sided punches for this day are not an absence."""
+	return bool(frappe.db.exists("Attendance Anomaly",
+		{"employee": employee, "attendance_date": attendance_date, "status": "Dismissed"}))
+
 def get_protection_reason(employee, attendance_date, records):
 	"""
 	Why the engine must leave this employee's day alone, or None if it may write.
@@ -225,7 +232,8 @@ def get_protection_reason(employee, attendance_date, records):
 	"""
 	if records:
 		live = [r for r in records if r.docstatus != 2]
-		if not live:
+		# A dismissed absence was cancelled to make way for real punches.
+		if not live and not is_dismissed(employee, attendance_date):
 			return "cancelled"
 		for r in live:
 			if r.docstatus == 0:
@@ -401,6 +409,8 @@ def run_axon_attendance(from_date=None, to_date=None, employee=None):
 
 			# One-sided days wait until the other punch can no longer arrive.
 			if not complete and not pairing.ready_to_raise(sess, now):
+				continue
+			if not complete and is_dismissed(emp["name"], att_date):
 				continue
 			# A presence terminal swipe shows they were there: leave the day alone.
 			if sess["type"] == "MISSING_OUT" and find_presence_fallback(emp["name"], in_time, in_time + pairing.PAIR_WINDOW):

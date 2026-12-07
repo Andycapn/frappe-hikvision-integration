@@ -1,6 +1,6 @@
 {
  "creation": "2026-12-03 13:00:00.000000",
- "modified": "2026-12-03 13:00:00.000000",
+ "modified": "2026-12-07 15:00:00.000000",
  "modified_by": "Administrator",
  "owner": "Administrator",
  "docstatus": 0,
@@ -24,6 +24,18 @@
    "link_type": "Workspace",
    "link_to": "Hikvision Integration",
    "icon": "house"
+  },
+  {
+   "child": 0,
+   "collapsible": 1,
+   "indent": 0,
+   "keep_closed": 0,
+   "show_arrow": 0,
+   "type": "Link",
+   "label": "Attendance Review",
+   "link_type": "Page",
+   "link_to": "attendance-review",
+   "icon": "user-check"
   },
   {
    "child": 0,

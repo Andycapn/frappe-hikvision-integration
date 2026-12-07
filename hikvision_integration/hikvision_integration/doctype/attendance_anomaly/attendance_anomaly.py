@@ -14,6 +14,8 @@ class AttendanceAnomaly(Document):
 	def validate(self):
 		self.set_department()
 		self.check_reviewer_edit()
+		if self.status == "Dismissed" and not self.hr_note:
+			frappe.throw(_("Add an HR Note saying why this is not a real absence."))
 		if self.status == "Approved":
 			if self.anomaly_reason == MISSING_IN:
 				self.check_approved_in_time()
@@ -54,6 +56,18 @@ class AttendanceAnomaly(Document):
 			self.resolve_attendance_appeal()
 		elif self.status == "Rejected" and self.has_value_changed("status") and self.attendance_reference:
 			self.mark_absent()
+		elif self.status == "Dismissed" and self.has_value_changed("status") and self.attendance_reference:
+			self.remove_absence()
+
+	def remove_absence(self):
+		"""Cancel the Absent record the engine made. Anything a person entered stays."""
+		if not frappe.db.exists("Attendance", self.attendance_reference):
+			return
+		att = frappe.get_doc("Attendance", self.attendance_reference)
+		if att.docstatus != 1 or not att.custom_is_anomaly or att.leave_application:
+			return
+		att.flags.ignore_permissions = True
+		att.cancel()
 
 	def mark_absent(self):
 		att = frappe.db.get_value(
