@@ -93,6 +93,32 @@ class TestReviewQueue(TestEngine):
 		live = frappe.get_all("Attendance", filters={"employee": self.employee, "docstatus": 1}, pluck="status")
 		self.assertEqual(live, ["Present"])
 
+	def test_many_at_once_reports_the_ones_that_fail(self):
+		self.lone("07:30", "IN")
+		name = self.case()["name"]
+		result = review_queue.decide_many("present", [{"name": name, "time": "06:00"}])
+		self.assertEqual((result["done"], [f["name"] for f in result["failed"]]), ([], [name]))
+		self.assertEqual(self.exceptions()[0].status, "Pending Appeal")
+		result = review_queue.decide_many("present", [
+			{"name": name, "time": "16:30"}, {"name": name, "time": "16:30"},
+		])
+		self.assertEqual((result["done"], len(result["failed"])), ([name], 1))
+		self.assertEqual(self.records()[0].working_hours, 9.0)
+
+	def test_many_dismissed_with_one_reason(self):
+		self.lone("07:30", "IN")
+		name = self.case()["name"]
+		review_queue.decide_many("not_real", frappe.as_json([{"name": name}]), note="Public holiday")
+		self.assertEqual(frappe.db.get_value("Attendance Anomaly", name, ["status", "hr_note"]),
+			("Dismissed", "Public holiday"))
+
+	def test_type_filter(self):
+		self.lone("07:30", "IN")
+		name = self.case()["name"]
+		names = lambda missing: [c["name"] for c in review_queue.get_queue(date=str(self.day), missing=missing)["cases"]]
+		self.assertIn(name, names("out"))
+		self.assertNotIn(name, names("in"))
+
 	def test_cannot_decide_twice(self):
 		self.lone("07:30", "IN")
 		doc = self.decide("absent")
@@ -105,6 +131,7 @@ class TestReviewQueue(TestEngine):
 		frappe.set_user(self.staff)
 		self.assertRaises(frappe.PermissionError, review_queue.get_queue)
 		self.assertRaises(frappe.PermissionError, review_queue.decide, name, "absent")
+		self.assertRaises(frappe.PermissionError, review_queue.decide_many, "absent", [{"name": name}])
 
 
 # Importing the base class must not run its tests a second time.

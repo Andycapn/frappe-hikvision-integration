@@ -9,21 +9,24 @@ from frappe.model.workflow import apply_workflow
 from frappe.utils import add_days, cint, get_datetime, getdate
 
 from hikvision_integration import pairing
-from hikvision_integration.axon_engine import ABSENT_NOTE, HISTORY_DAYS, MISSING_IN, PRESENT_NOTE
+from hikvision_integration.axon_engine import ABSENT_NOTE, HISTORY_DAYS, MISSING_IN, MISSING_OUT, PRESENT_NOTE
 from hikvision_integration.permissions import only_hr
 
 OPEN_STATUSES = ("Pending Appeal", "Under HR Review")
 DEFAULT_NOT_REAL_NOTE = "Not a real absence"
+MAX_AT_ONCE = 500
 
 
 @frappe.whitelist()
-def get_queue(department=None, date=None, order="desc", start=0, page_length=20):
+def get_queue(department=None, date=None, order="desc", start=0, page_length=20, missing=None):
 	only_hr()
 	filters = {"status": ["in", OPEN_STATUSES]}
 	if department:
 		filters["department"] = department
 	if date:
 		filters["attendance_date"] = getdate(date)
+	if missing in ("in", "out"):
+		filters["anomaly_reason"] = MISSING_IN if missing == "in" else MISSING_OUT
 	direction = "asc" if order == "asc" else "desc"
 
 	rows = frappe.get_all(
@@ -33,7 +36,7 @@ def get_queue(department=None, date=None, order="desc", start=0, page_length=20)
 			"anomaly_reason", "orphan_in_time", "employee_justification", "attendance_reference"],
 		order_by=f"attendance_date {direction}, employee_name asc",
 		limit_start=cint(start),
-		limit_page_length=min(cint(page_length) or 20, 100),
+		limit_page_length=min(cint(page_length) or 20, MAX_AT_ONCE),
 	)
 	departments = frappe.get_all(
 		"Attendance Anomaly", filters={"status": ["in", OPEN_STATUSES]}, pluck="department", distinct=True
@@ -172,6 +175,30 @@ def decide(name, action, time=None, note=None):
 	# The page shows its own short notice instead of a pop-up for each case.
 	frappe.clear_messages()
 	return {"name": doc.name, "attendance": attendance_summary(doc.attendance_reference)}
+
+
+@frappe.whitelist(methods=["POST"])
+def decide_many(action, cases, note=None):
+	"""The same decision for several cases. Each case is {"name": ..., "time": "HH:MM"}.
+
+	A case that cannot be decided is reported and left open; the others still go through.
+	"""
+	only_hr()
+	cases = frappe.parse_json(cases)
+	if len(cases) > MAX_AT_ONCE:
+		frappe.throw(_("Decide at most {0} cases at once.").format(MAX_AT_ONCE))
+
+	done, failed = [], []
+	for case in cases:
+		frappe.db.savepoint("review_case")
+		try:
+			decide(case.get("name"), action, time=case.get("time"), note=note)
+			done.append(case.get("name"))
+		except frappe.ValidationError as error:
+			frappe.db.rollback(save_point="review_case")
+			frappe.clear_messages()
+			failed.append({"name": case.get("name"), "reason": str(error)})
+	return {"done": done, "failed": failed}
 
 
 def attendance_summary(name):
