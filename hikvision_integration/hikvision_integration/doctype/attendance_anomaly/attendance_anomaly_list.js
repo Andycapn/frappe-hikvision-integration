@@ -1,11 +1,13 @@
 frappe.listview_settings["Attendance Anomaly"] = {
 	add_fields: ["status"],
 	get_indicator(doc) {
-		const colours = { "Pending Appeal": "orange", "Under HR Review": "blue", Approved: "green", Rejected: "red" };
+		const colours = { "Pending Appeal": "orange", "Under HR Review": "blue", Approved: "green", Rejected: "red", Dismissed: "gray" };
 		return [__(doc.status), colours[doc.status] || "gray", "status,=," + doc.status];
 	},
 	onload(listview) {
 		if (!["System Manager", "HR Manager", "HR User"].some((role) => frappe.user.has_role(role))) return;
+
+		listview.page.add_inner_button(__("Review Page"), () => frappe.set_route("attendance-review"));
 
 		const resolve = (action, question) => {
 			const names = listview.get_checked_items(true);

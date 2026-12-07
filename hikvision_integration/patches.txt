@@ -6,3 +6,4 @@
 # Patches added in this section will be executed after doctypes are migrated
 hikvision_integration.patches.v1_0.fix_number_cards
 hikvision_integration.patches.v1_1.native_attendance
+hikvision_integration.patches.v1_2.dismiss_exceptions

@@ -75,7 +75,7 @@ class TestWorkflow(SafetyBase):
 		self.assertRaises(frappe.PermissionError, doc.save)
 
 		frappe.set_user(self.hr)
-		self.assertEqual(self.actions(), ["Approve", "Reject"])
+		self.assertEqual(self.actions(), ["Approve", "Dismiss", "Reject"])
 		doc = self.doc()
 		doc.hr_approved_out_time = f"{self.day} 17:00:00"
 		doc.save()

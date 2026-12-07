@@ -102,7 +102,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Status",
-   "options": "Pending Appeal\nUnder HR Review\nApproved\nRejected",
+   "options": "Pending Appeal\nUnder HR Review\nApproved\nRejected\nDismissed",
    "in_standard_filter": 1,
    "read_only": 1,
    "description": "Changed with the Actions button."
@@ -149,7 +149,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-12-07 12:00:00.000000",
+ "modified": "2026-12-07 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "Hikvision Integration",
  "name": "Attendance Anomaly",

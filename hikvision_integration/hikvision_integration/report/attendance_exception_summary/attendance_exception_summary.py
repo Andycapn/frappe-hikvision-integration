@@ -6,6 +6,7 @@ STATUS_FIELDS = {
 	"Under HR Review": "awaiting_hr",
 	"Approved": "approved",
 	"Rejected": "rejected",
+	"Dismissed": "dismissed",
 }
 
 
@@ -31,7 +32,7 @@ def execute(filters=None):
 	columns = [{"fieldname": "department", "label": _("Department"), "fieldtype": "Data", "width": 230}]
 	for fieldname, label in (
 		("awaiting_explanation", _("Awaiting Explanation")), ("awaiting_hr", _("Awaiting HR")),
-		("approved", _("Approved")), ("rejected", _("Rejected")),
+		("approved", _("Approved")), ("rejected", _("Rejected")), ("dismissed", _("Dismissed")),
 	):
 		columns.append({"fieldname": fieldname, "label": label, "fieldtype": "Int", "width": 150})
 	columns.append({"fieldname": "payroll", "label": _("Payroll"), "fieldtype": "Data", "width": 140})
